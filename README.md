@@ -9,7 +9,7 @@ Built for the LogiEdge mini-project (AIML ZG535, Modules 1-6).
 ## Repo layout
 
 ```
-logibridge/
+mloe-group9-logibridge-assignment/
 ├── scenario_architecture/   Task A1/A2 -- constraint analysis, architecture diagram
 ├── hardware/                 Task B1/B2 -- hardware selection, Roofline analysis
 ├── data_pipeline/             Task C1/C2/C3 -- simulator, preprocessing, MQTT design
@@ -25,7 +25,7 @@ logibridge/
 ## Setup
 
 ```bash
-cd logibridge
+cd mloe-group9-logibridge-assignment
 python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
