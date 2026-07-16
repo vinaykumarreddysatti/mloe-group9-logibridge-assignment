@@ -46,16 +46,21 @@ real ones this build surfaced:
    labelling in a v2, which would need a redesigned drift-duration
    schedule to still yield enough Warning-class samples).
 
-2. Task F1 says "structured filter pruning," but
-   `tensorflow_model_optimization`'s standard API
-   (`prune_low_magnitude`) performs *unstructured* per-weight pruning --
-   it zeros individual weights inside a dense matrix of unchanged shape,
-   which gets no real size/latency benefit on a non-sparse-aware TFLite
-   kernel and isn't the technique the task actually names. There's also
-   no direct notion of a "filter" in a Dense/MLP architecture the way
-   there is in a CNN. `training/prune_quantise.py` resolves this by
-   implementing the Dense-layer analogue of filter pruning directly:
-   ranking each hidden layer's units by the L2 norm of their incoming
-   weight vector and physically removing the lowest-scoring 35% per
-   layer (803 -> 400 parameters), then fine-tuning the smaller network.
-   Worth explaining why that distinction matters in your own words too.
+2. Task F1 says "structured filter pruning (PolynomialDecay schedule),"
+   but `tensorflow_model_optimization`'s standard API
+   (`prune_low_magnitude`) performs *unstructured* per-weight pruning on
+   a schedule that ramps a masking fraction, not the network's actual
+   shape -- it zeros individual weights inside a dense matrix of
+   unchanged shape, which gets no real size/latency benefit on a
+   non-sparse-aware TFLite kernel, and isn't the technique the task
+   names. There's also no direct notion of a "filter" in a Dense/MLP
+   architecture the way there is in a CNN. `training/prune_quantise.py`
+   resolves both parts directly: each hidden layer's units are ranked by
+   the L2 norm of their incoming weight vector, and a real
+   PolynomialDecay curve (power 3, matching tfmot's own formula) decides
+   how many units to *physically remove* at each scheduled step,
+   re-ranking on the network's current fine-tuned weights every time the
+   target width drops (803 -> 400 parameters by the end of the
+   schedule). Worth explaining in your own words why "the same formula,
+   applied to unit count instead of a weight mask" is a materially
+   different (and, for this architecture, more correct) implementation.

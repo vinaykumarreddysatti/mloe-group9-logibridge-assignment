@@ -7,6 +7,7 @@ against the frozen reference_dist.json. Prints
 import argparse
 import json
 import os
+import sys
 import threading
 import time
 from collections import deque
@@ -14,6 +15,9 @@ from collections import deque
 import paho.mqtt.client as mqtt
 
 from psi import bin_distribution, compute_psi
+
+sys.path.append(os.path.join(os.path.dirname(__file__), "..", "data_pipeline"))
+from mqtt_security import configure_client_security, default_port  # noqa: E402
 
 HERE = os.path.dirname(__file__)
 PSI_ALERT_THRESHOLD = 0.25
@@ -32,6 +36,7 @@ class DriftMonitor:
         self.lock = threading.Lock()
 
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"drift-monitor-{truck_id}")
+        configure_client_security(self.client)
         self.client.on_connect = self._on_connect
         self.client.on_message = self._on_message
         self.broker, self.port = broker, port
@@ -67,7 +72,7 @@ class DriftMonitor:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--broker", default="localhost")
-    parser.add_argument("--port", type=int, default=1883)
+    parser.add_argument("--port", type=int, default=default_port())
     parser.add_argument("--truck-id", default="TRUCK001")
     parser.add_argument("--reference", default=os.path.join(HERE, "reference_dist.json"))
     args = parser.parse_args()

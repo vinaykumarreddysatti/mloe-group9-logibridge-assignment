@@ -22,11 +22,12 @@ import paho.mqtt.client as mqtt
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "data_pipeline"))  # repo layout
 sys.path.append(os.path.join(os.path.dirname(__file__), "data_pipeline"))        # container layout
 from preprocessing import extract_features, load_stats, normalise  # noqa: E402
+from mqtt_security import configure_client_security, default_port  # noqa: E402
 
 MODEL_PATH = os.environ.get("MODEL_PATH", "model.tflite")
 STATS_PATH = os.environ.get("STATS_PATH", "training_stats.npy")
 BROKER = os.environ.get("MQTT_BROKER", "localhost")
-PORT = int(os.environ.get("MQTT_PORT", "1883"))
+PORT = int(os.environ.get("MQTT_PORT", str(default_port())))
 TRUCK_ID = os.environ.get("TRUCK_ID", "TRUCK001")
 ALERT_LOG = os.environ.get("ALERT_LOG", "alert_log.jsonl")
 
@@ -50,6 +51,7 @@ class LogiEdgeInferenceService:
         self.lock = threading.Lock()
 
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"inference-{TRUCK_ID}")
+        configure_client_security(self.client)
         self.client.on_connect = self._on_connect
         self.client.on_message = self._on_message
         self.connected = False

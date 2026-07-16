@@ -37,27 +37,45 @@ Every message is a JSON object. Examples:
 Two Mosquitto configs are provided, and they are **not interchangeable**:
 
 - `deployment/mosquitto_local.conf` -- **development/testing only**.
-  `allow_anonymous true`, plaintext port 1883. This is what every test in
-  this repo (simulator/inference/drift-monitor loops, benchmarks) runs
-  against, for convenience. It provides no authentication and must never
-  be used on an actual truck.
+  `allow_anonymous true`, plaintext port 1883. It provides no
+  authentication and must never be used on an actual truck.
 - `deployment/mosquitto_production.conf` -- TLS-only (port 8883,
   `tls_version tlsv1.2`), `allow_anonymous false`, per-client
   username/password auth (`mosquitto_passwd.txt`), and a topic-scoped ACL
-  (`mosquitto_acl.conf`) so a truck's own credential can publish sensor/
-  inference data but cannot, for example, write to another truck's
-  control topic. Regenerate credentials with
+  (`mosquitto_acl.conf`) with **three least-privilege roles, not one
+  shared credential**: `logibridge_sensors` (write sensors/#, read
+  control/anomaly -- what the simulator needs), `logibridge_inference`
+  (read sensors/#, write inference -- what the inference service needs),
+  and `logibridge_ops` (read everything, write control/anomaly -- fleet
+  monitoring and the drift monitor). Regenerate credentials with
   `deployment/generate_mqtt_credentials.sh` (outputs are gitignored).
 
-This was verified directly, not just written: with `mosquitto_production.conf`
-running, an anonymous `mosquitto_pub` over TLS is rejected
-(`Connection Refused: not authorised`); the same publish with correct
-credentials succeeds; and a client authenticated as `logibridge_truck`
-attempting to publish to `control/anomaly` (which its ACL only grants
-`read` on) is rejected by the broker log as `Denied PUBLISH`. The
-"on-device inference over an authenticated channel" privacy claim in
-`scenario_architecture/constraint_analysis.md` refers to this production
-profile, not the local dev broker.
+**This is wired into the actual Python clients, not just the broker
+config.** `simulator.py`, `inference_service.py`, and `drift_monitor.py`
+all go through the shared `data_pipeline/mqtt_security.py` helper, which
+reads `MQTT_USERNAME` / `MQTT_PASSWORD` / `MQTT_TLS_CA` /
+`MQTT_TLS_INSECURE` from the environment and configures
+`username_pw_set()` / `tls_set()` on the paho client accordingly. With
+none of those set, a client behaves exactly as before (plaintext,
+anonymous, port 1883) -- every test elsewhere in this repo runs that way,
+for convenience. Setting them switches a client to the production
+profile.
+
+This was run for real, end to end, not just asserted: with
+`mosquitto_production.conf` live, `simulator.py` (as `logibridge_sensors`),
+`inference_service.py` (as `logibridge_inference`), and `drift_monitor.py`
+(as `logibridge_ops`) were started simultaneously against
+`localhost:8883` with `MQTT_TLS_CA` pointed at the generated CA cert. The
+broker log confirms all three negotiated `TLSv1.3` under their own
+distinct identity, and classification results flowed end to end exactly
+as in the plaintext dev tests (Normal -> Critical as `combined`-mode
+drift matured). Two negative tests then confirmed the ACLs are actually
+enforced, not just declared: `logibridge_sensors` attempting to publish
+to the `inference` topic and `logibridge_inference` attempting to publish
+to `sensors/temperature` were both rejected, logged by the broker as
+`Denied PUBLISH`. The "on-device inference over an authenticated channel"
+privacy claim in `scenario_architecture/constraint_analysis.md` refers to
+this profile, exercised exactly as described here.
 
 ## Offline tolerance
 

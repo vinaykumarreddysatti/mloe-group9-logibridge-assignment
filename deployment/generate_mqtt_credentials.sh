@@ -7,7 +7,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 mkdir -p certs
-mosquitto_passwd -c -b mosquitto_passwd.txt logibridge_truck "${TRUCK_MQTT_PASSWORD:?set TRUCK_MQTT_PASSWORD}"
+mosquitto_passwd -c -b mosquitto_passwd.txt logibridge_sensors "${SENSORS_MQTT_PASSWORD:?set SENSORS_MQTT_PASSWORD}"
+mosquitto_passwd -b mosquitto_passwd.txt logibridge_inference "${INFERENCE_MQTT_PASSWORD:?set INFERENCE_MQTT_PASSWORD}"
 mosquitto_passwd -b mosquitto_passwd.txt logibridge_ops "${OPS_MQTT_PASSWORD:?set OPS_MQTT_PASSWORD}"
 
 openssl req -x509 -nodes -newkey rsa:2048 -days 825 \

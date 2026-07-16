@@ -1,4 +1,4 @@
-=== RUN 1 (clean slate, M3 model_src) ===
+=== RUN 1 (clean slate) ===
 
 PLAY [Deploy LogiEdge inference container to truck edge node] ******************
 

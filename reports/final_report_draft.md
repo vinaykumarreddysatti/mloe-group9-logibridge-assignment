@@ -62,7 +62,14 @@ Because raw telemetry never leaves the truck -- only a label, a
 confidence score, and a timestamp do, over an authenticated TLS/
 username-password MQTT channel in the production broker profile -- the
 architecture gives FreightBridge's pharmaceutical clients a materially
-simpler compliance story than any cloud-dependent alternative.
+simpler compliance story than any cloud-dependent alternative. This
+channel was exercised for real, with three least-privilege credentials
+(sensor publisher, inference consumer, fleet-ops monitor) connected
+simultaneously over TLS 1.3; two deliberate misuse attempts -- the
+sensor credential publishing to the inference topic, the inference
+credential publishing raw sensor data -- were both rejected by the
+broker's access-control list, confirming the boundary is enforced, not
+just declared.
 
 **Hardware.** Of the three candidate edge nodes, the Raspberry Pi 5 +
 AI HAT+ (13 TOPS, 7.5W, ~Rs 15,000/truck) is the right choice: 7.5W draw
@@ -216,7 +223,7 @@ timed runs after 10 excluded warm-up runs, held-out validation set):
 |---|---|---|---|---|---|
 | M1 FP32 baseline | 803 | 5.27 | 0.0007 | 98.31 | 100.0 |
 | M2 PTQ INT8 | 803 | 4.58 | 0.0008 | 98.31 | 100.0 |
-| M3 Structured-pruned (35%) + INT8 | 400 | 3.75 | 0.0008 | 98.31 | 100.0 |
+| M3 Structured-pruned (35%) + INT8 | 400 | 3.84 | 0.0007 | 98.31 | 100.0 |
 
 ![Five-metric benchmark across all three model variants](../optimisation/results/pareto_chart.png)
 
@@ -239,16 +246,21 @@ well under a millisecond -- five orders of magnitude inside the 90-second
 SLA even before accounting for the difference between this development
 laptop's CPU and the target Pi 5. The metric that actually separates the
 variants is size and parameter count. M3 matters here because it
-implements genuine **structured** pruning rather than the unstructured
-per-weight magnitude pruning that `tensorflow_model_optimization`'s
-default API provides: each hidden layer's units are ranked by the L2
-norm of their incoming weight vector, and the lowest-scoring 35% are
-physically removed -- 32 units to 21 in the first hidden layer, 16 to 10
-in the second -- shrinking the network from 803 to 400 parameters (a 50%
-reduction) before the network is fine-tuned back to full accuracy. That
-is a real architectural change, not added sparsity inside an
-unchanged-shape tensor, and it shows: file size drops 29% (5.27 KB to
-3.75 KB) against only 13% for INT8 quantisation alone.
+implements genuine **structured** pruning on an actual PolynomialDecay
+schedule, rather than the unstructured per-weight magnitude pruning that
+`tensorflow_model_optimization`'s default API provides. Each hidden
+layer's units are ranked by the L2 norm of their incoming weight vector;
+a PolynomialDecay curve (power 3, 0 to 35% over 30 scheduled steps, the
+same formula tfmot uses) determines how many units should be physically
+removed at each step, re-ranking on the network's current fine-tuned
+weights every time the target width drops -- 32 units ramping down to 21
+in the first hidden layer, 16 down to 10 in the second, reaching 803 to
+400 parameters (a 50% reduction) by step 20, then 20 further stable
+epochs to recover accuracy at that final size. That is both a real
+architectural change (not added sparsity inside an unchanged-shape
+tensor) and a real schedule (not a single one-shot resize), and it shows:
+file size drops 27% (5.27 KB to 3.84 KB) against only 13% for INT8
+quantisation alone.
 
 **Recommendation.** We recommend deploying M3 to the 85-truck pilot
 fleet. It matches the FP32 baseline's accuracy and Critical-class recall

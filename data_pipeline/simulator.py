@@ -22,6 +22,8 @@ import time
 import numpy as np
 import paho.mqtt.client as mqtt
 
+from mqtt_security import configure_client_security, default_port
+
 ANOMALY_MODES = ("none", "temp_drift", "vibration", "combined")
 
 SETPOINT_C = 4.0
@@ -132,6 +134,7 @@ class SensorPublisher:
         self.port = port
         self.generator = ColdChainSensorGenerator(anomaly_mode=anomaly_mode, seed=seed)
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"simulator-{truck_id}")
+        configure_client_security(self.client)
         self.client.on_connect = self._on_connect
         self.client.on_message = self._on_control_message
         self._stop = threading.Event()
@@ -208,7 +211,7 @@ def main():
     parser = argparse.ArgumentParser(description="LogiEdge cold-chain sensor simulator")
     parser.add_argument("--anomaly", choices=ANOMALY_MODES, default="none")
     parser.add_argument("--broker", default="localhost")
-    parser.add_argument("--port", type=int, default=1883)
+    parser.add_argument("--port", type=int, default=default_port())
     parser.add_argument("--truck-id", default="TRUCK001")
     parser.add_argument("--duration", type=float, default=None, help="seconds; omit to run forever")
     parser.add_argument("--seed", type=int, default=None)

@@ -58,8 +58,8 @@ classes are in this feature space.
 | Variant | Mean latency (ms) | p95 latency (ms) | Size (KB) | Accuracy (%) | Class-2 recall (%) | Energy (mJ) | Params |
 |---|---|---|---|---|---|---|---|
 | M1 FP32 Baseline | 0.0007 | 0.0008 | 5.27 | 98.31 | 100.0 | 0.00011 | 803 |
-| M2 PTQ INT8 | 0.0008 | 0.0008 | 4.58 | 98.31 | 100.0 | 0.00012 | 803 |
-| M3 Structured-Pruned(35%)+INT8 | 0.0008 | 0.0008 | 3.75 | 98.31 | 100.0 | 0.00012 | 400 |
+| M2 PTQ INT8 | 0.0008 | 0.0008 | 4.58 | 98.31 | 100.0 | 0.00011 | 803 |
+| M3 Structured-Pruned(35%)+INT8 | 0.0007 | 0.0008 | 3.84 | 98.31 | 100.0 | 0.00011 | 400 |
 
 Energy values fluctuate in the 5th decimal place run-to-run (psutil CPU%
 sampling noise at microsecond timescales) -- treat differences below
@@ -67,19 +67,27 @@ sampling noise at microsecond timescales) -- treat differences below
 
 **On what M3 actually is:** `tensorflow_model_optimization`'s
 `prune_low_magnitude` performs *unstructured* per-weight pruning (zeros
-individual weights inside a dense matrix of unchanged shape) -- that is a
-different technique from what Task F1 specifies ("35% structured filter
-pruning"). `training/prune_quantise.py` instead ranks each hidden layer's
-units by the L2 norm of their incoming weight vector (the Dense-layer
-analogue of CNN filter-importance pruning) and physically removes the
-lowest-scoring 35% of units per layer, shrinking layer 1 32->21 units and
-layer 2 16->10 units, then fine-tunes the smaller network. This is a real
-architectural change, not just added sparsity: **803 -> 400 parameters
-(50% reduction)**, reflected in the measured 5.27KB -> 3.75KB (29%) file
-size drop -- a materially larger effect than PTQ alone (5.27KB -> 4.58KB,
-13%), unlike unstructured pruning of a model this size, which typically
-shows little to no file-size benefit since the still-dense tensor gets no
-help from a standard (non-sparse-aware) TFLite kernel.
+individual weights inside a dense matrix of unchanged shape) on a
+schedule that ramps a *masking fraction*, not a network's actual shape --
+neither the technique nor (on its own) the schedule matches what Task F1
+specifies ("35% structured filter pruning ... PolynomialDecay schedule").
+`training/prune_quantise.py` instead implements both parts directly:
+each hidden layer's units are ranked by the L2 norm of their incoming
+weight vector (the Dense-layer analogue of CNN filter-importance
+pruning), and a genuine PolynomialDecay schedule (same formula tfmot
+uses, power=3, sparsity 0% -> 35% over 30 scheduled steps) determines how
+many units should be *physically removed* at each step -- the network is
+re-ranked on its current fine-tuned weights and re-shrunk every time the
+schedule's target width decreases, not resized once. The measured
+trajectory: 32/16 units at step 0 -> 27/14 (step 5) -> 24/12 (step 10) ->
+22/11 (step 15) -> 21/10 by step 20, holding at 21/10 through 20
+additional stable fine-tuning epochs. Final result: **803 -> 400
+parameters (50% reduction)**, reflected in the measured 5.27KB -> 3.84KB
+(27%) file size drop -- a materially larger effect than PTQ alone
+(5.27KB -> 4.58KB, 13%), unlike unstructured pruning of a model this
+size, which typically shows little to no file-size benefit since the
+still-dense tensor gets no help from a standard (non-sparse-aware) TFLite
+kernel.
 
 Measured on the development laptop CPU (not the target Pi 5), per Lab 2
 methodology; absolute latency will differ on-device but the *relative*
@@ -134,6 +142,35 @@ Task 4 (stop container) is conditioned on the model/reference-file copy
 tasks actually changing something (`when: model_copy.changed or
 ref_copy.changed`) -- an unconditional stop-then-restart every run would
 report `changed=1` forever and never demonstrate idempotency.
+
+## Task A1/C3 -- MQTT TLS + authentication (production broker profile)
+
+`deployment/mosquitto_production.conf` (TLS 1.2 on port 8883, no
+anonymous access, per-role username/password + topic ACLs) was run live
+against the actual Python clients, not just tested with the `mosquitto_pub`
+CLI:
+
+- `simulator.py` (as `logibridge_sensors`), `inference_service.py` (as
+  `logibridge_inference`), and `drift_monitor.py` (as `logibridge_ops`)
+  were started simultaneously against the TLS broker. Broker log confirms
+  all three negotiated `TLSv1.3` under their own distinct credential, and
+  classification results flowed end to end (Normal -> Critical as
+  `combined`-mode drift matured), identically to the plaintext dev tests.
+- **Negative tests** (the part that actually proves the ACLs work, not
+  just exist): `logibridge_sensors` attempting to publish to the
+  `inference` topic, and `logibridge_inference` attempting to publish to
+  `sensors/temperature`, were both rejected -- broker log shows
+  `Denied PUBLISH` for each. Neither role can act outside its intended
+  scope even with valid credentials.
+- Anonymous connection over TLS with no credentials: rejected
+  (`Connection Refused: not authorised`).
+
+The three-role split (sensors / inference / ops) replaced an earlier
+single shared "truck" credential once it became clear that role needed
+opposite permissions depending on which script used it: the simulator
+*writes* sensor data, while the inference service *reads* it -- one
+shared write-only grant on `sensors/#` would have silently broken the
+inference service's ability to subscribe.
 
 ## Task E3 -- OTA strategy bandwidth (85-truck pilot, 280 KB model)
 

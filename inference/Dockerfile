@@ -14,6 +14,7 @@ RUN pip install --no-cache-dir \
     scipy==1.13.1
 
 COPY data_pipeline/preprocessing.py ./data_pipeline/preprocessing.py
+COPY data_pipeline/mqtt_security.py ./data_pipeline/mqtt_security.py
 COPY data_pipeline/training_stats.npy ./training_stats.npy
 COPY inference/inference_service.py ./inference_service.py
 
@@ -27,5 +28,14 @@ ENV MQTT_BROKER=host.docker.internal
 ENV MQTT_PORT=1883
 ENV TRUCK_ID=TRUCK001
 ENV ALERT_LOG=/app/alert_log.jsonl
+
+# Production MQTT security (TLS + auth, see mqtt_architecture.md) is off
+# by default here to keep local/dev `docker run` working unchanged. For
+# a real truck deployment, set these (and mount the CA cert into the
+# container) via the Ansible playbook's environment block:
+#   MQTT_USERNAME=logibridge_inference
+#   MQTT_PASSWORD=<from mosquitto_passwd.txt>
+#   MQTT_TLS_CA=/app/certs/ca.crt   (bind-mount deployment/certs/ca.crt here)
+#   MQTT_PORT=8883
 
 CMD ["python", "inference_service.py"]

@@ -33,12 +33,27 @@ brew install mosquitto                    # local MQTT broker
 /opt/homebrew/opt/mosquitto/sbin/mosquitto -c deployment/mosquitto_local.conf -d
 ```
 
-For a production-security broker instead of the anonymous local dev one:
+For a production-security broker instead of the anonymous local dev one --
+TLS on 8883, auth required, and three least-privilege roles (sensors /
+inference / ops) enforced by ACL, not just declared:
 
 ```bash
 cd deployment
-TRUCK_MQTT_PASSWORD='...' OPS_MQTT_PASSWORD='...' ./generate_mqtt_credentials.sh
-mosquitto -c mosquitto_production.conf   # TLS 8883, auth required, topic ACLs
+SENSORS_MQTT_PASSWORD='...' INFERENCE_MQTT_PASSWORD='...' OPS_MQTT_PASSWORD='...' \
+  ./generate_mqtt_credentials.sh
+mosquitto -c mosquitto_production.conf
+```
+
+Every client (`simulator.py`, `inference_service.py`, `drift_monitor.py`)
+picks this up automatically via `MQTT_USERNAME` / `MQTT_PASSWORD` /
+`MQTT_TLS_CA` / `MQTT_TLS_INSECURE` env vars (see
+`data_pipeline/mqtt_security.py`); with none of those set they behave
+exactly as before (plaintext, anonymous, port 1883). Example:
+
+```bash
+export MQTT_TLS_CA="$(pwd)/deployment/certs/ca.crt" MQTT_TLS_INSECURE=true
+MQTT_USERNAME=logibridge_sensors MQTT_PASSWORD='...' \
+  python3 data_pipeline/simulator.py --broker localhost --anomaly none
 ```
 
 ## Running the pipeline end to end
@@ -84,7 +99,10 @@ mosquitto_pub -t logibridge/trucks/TRUCK001/control/anomaly -m combined
 
 Every script in this repo has been run and its output verified (dataset
 generation, training against the 88%/95% gates, all three TFLite
-conversions, the live simulator<->inference<->drift-monitor MQTT loop,
+conversions, the live simulator<->inference<->drift-monitor MQTT loop
+over *both* the plaintext dev broker and the TLS+auth production broker
+with role-scoped credentials -- including two negative tests confirming
+the ACLs actually reject out-of-scope publishes, not just declare them --
 the Docker build/OTA layer-cache demo, and two consecutive Ansible runs
 showing `changed=0` on the second). See `reports/report_data_appendix.md`
 for every measured number.
