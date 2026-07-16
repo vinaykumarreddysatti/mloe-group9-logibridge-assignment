@@ -33,61 +33,104 @@ brew install mosquitto                    # local MQTT broker
 /opt/homebrew/opt/mosquitto/sbin/mosquitto -c deployment/mosquitto_local.conf -d
 ```
 
-For a production-security broker instead of the anonymous local dev one --
-TLS on 8883, auth required, and three least-privilege roles (sensors /
-inference / ops) enforced by ACL, not just declared:
+### Production-security broker (optional, for testing TLS + auth)
+
+`deployment/mosquitto_production.conf` is the config for a **real truck
+edge node**: it expects certs/passwords/ACL under `/opt/logibridge/`,
+which is where `deployment/logibridge_deploy.yml` puts them on an actual
+device. That path does not exist on a dev machine, so use
+`deployment/mosquitto_production_local_test.conf` instead for local
+testing -- same TLS+auth+ACL posture, paths resolved relative to
+`deployment/` instead:
 
 ```bash
 cd deployment
 SENSORS_MQTT_PASSWORD='...' INFERENCE_MQTT_PASSWORD='...' OPS_MQTT_PASSWORD='...' \
   ./generate_mqtt_credentials.sh
-mosquitto -c mosquitto_production.conf
+mosquitto -c mosquitto_production_local_test.conf -d
+cd ..
 ```
 
 Every client (`simulator.py`, `inference_service.py`, `drift_monitor.py`)
-picks this up automatically via `MQTT_USERNAME` / `MQTT_PASSWORD` /
-`MQTT_TLS_CA` / `MQTT_TLS_INSECURE` env vars (see
-`data_pipeline/mqtt_security.py`); with none of those set they behave
-exactly as before (plaintext, anonymous, port 1883). Example:
+picks this up via `MQTT_USERNAME` / `MQTT_PASSWORD` / `MQTT_TLS_CA` /
+`MQTT_TLS_INSECURE` env vars (see `data_pipeline/mqtt_security.py`); with
+none of those set they behave exactly as before (plaintext, anonymous,
+port 1883). Each of the three has its **own** role and credential --
+export the shared TLS vars once, then set `MQTT_USERNAME`/`MQTT_PASSWORD`
+per process (run each in its own terminal, from the repo root):
 
 ```bash
 export MQTT_TLS_CA="$(pwd)/deployment/certs/ca.crt" MQTT_TLS_INSECURE=true
+
+# terminal 1 -- simulator (writes sensors, reads control/anomaly)
 MQTT_USERNAME=logibridge_sensors MQTT_PASSWORD='...' \
-  python3 data_pipeline/simulator.py --broker localhost --anomaly none
+  python3 data_pipeline/simulator.py --broker localhost --anomaly none --truck-id TRUCK001
+
+# terminal 2 -- inference service (reads sensors, writes inference)
+MQTT_USERNAME=logibridge_inference MQTT_PASSWORD='...' \
+  MODEL_PATH=inference/model.tflite STATS_PATH=data_pipeline/training_stats.npy \
+  MQTT_BROKER=localhost TRUCK_ID=TRUCK001 \
+  python3 inference/inference_service.py
+
+# terminal 3 -- drift monitor (reads inference, writes control/anomaly)
+MQTT_USERNAME=logibridge_ops MQTT_PASSWORD='...' \
+  python3 monitoring/drift_monitor.py --broker localhost --truck-id TRUCK001
 ```
+
+**The Ansible-deployed container does not use this profile yet.**
+`deployment/logibridge_deploy.yml` currently starts the container with
+`MQTT_BROKER=host.docker.internal`, `MQTT_PORT=1883` (plaintext) and
+injects no credentials or mounted CA cert -- TLS/auth has only been
+validated by running the three Python clients directly, as above, not
+through the Ansible/Docker path. Use the plain local-broker flow below
+for testing the full pipeline; treat the production broker as a
+standalone, separately-verified piece (see
+`data_pipeline/mqtt_architecture.md`) until the playbook is extended to
+inject `MQTT_USERNAME`/`MQTT_PASSWORD`/`MQTT_TLS_CA` and mount
+`deployment/certs/ca.crt` into the container.
 
 ## Running the pipeline end to end
 
+All commands below are run from the **repo root** (`logibridge/`), in a
+fresh terminal with the venv activated and the local dev broker running
+(see Setup, above) -- no other `cd` assumed unless shown.
+
 ```bash
 # 1. Data -> dataset -> model
-cd training
-python3 generate_dataset.py       # -> dataset_X.npy, dataset_y.npy
-python3 train_model.py            # -> models/logibridge_mlp.keras, training_stats.npy
-python3 convert_ptq.py            # -> models/model_fp32.tflite, model_int8.tflite
-python3 prune_quantise.py         # -> models/model_pruned_int8.tflite
+python3 training/generate_dataset.py       # -> training/dataset_X.npy, dataset_y.npy
+python3 training/train_model.py            # -> training/models/logibridge_mlp.keras, data_pipeline/training_stats.npy
+python3 training/convert_ptq.py            # -> training/models/model_fp32.tflite, model_int8.tflite
+python3 training/prune_quantise.py         # -> training/models/model_pruned_int8.tflite
 
-# 2. Benchmark all three variants
-cd ../optimisation && python3 benchmark.py    # -> results/benchmark_results.csv, pareto_chart.png
-
-# 3. Drift monitoring reference + offline validation
-cd ../monitoring
-python3 build_reference_dist.py   # -> reference_dist.json
-python3 drift_demo_offline.py     # fast validation of the PSI detect/recover story
-
-# 4. Live system (three terminals)
-cd ../data_pipeline && python3 simulator.py --anomaly none --truck-id TRUCK001
-cd ../inference && MODEL_PATH=./model.tflite STATS_PATH=../data_pipeline/training_stats.npy \
-    TRUCK_ID=TRUCK001 python3 inference_service.py
-cd ../monitoring && python3 drift_monitor.py --truck-id TRUCK001
-
-# 5. Docker + Ansible OTA
+# Sync the deployed model NOW, right after pruning -- do this before
+# step 4, or the live system below will run against a stale
+# inference/model.tflite left over from an earlier run.
 cp training/models/model_pruned_int8.tflite inference/model.tflite
 ./training/verify_model_sync.sh            # fails loudly on a stale copy -- see the script comment
+
+# 2. Benchmark all three variants
+python3 optimisation/benchmark.py    # -> optimisation/results/benchmark_results.csv, pareto_chart.png
+
+# 3. Drift monitoring reference + offline validation
+python3 monitoring/build_reference_dist.py   # -> monitoring/reference_dist.json
+python3 monitoring/drift_demo_offline.py     # fast validation of the PSI detect/recover story
+
+# 4. Live system -- three separate terminals, each starting fresh from
+# the repo root (not chained cd's from one shell)
+python3 data_pipeline/simulator.py --anomaly none --truck-id TRUCK001
+
+MODEL_PATH=inference/model.tflite STATS_PATH=data_pipeline/training_stats.npy \
+  TRUCK_ID=TRUCK001 python3 inference/inference_service.py
+
+python3 monitoring/drift_monitor.py --truck-id TRUCK001
+
+# 5. Docker + Ansible OTA (still the repo root -- step 4 used separate
+# terminals, so this one never left it)
 docker build -f inference/Dockerfile -t logibridge-inference:latest .
 docker run -d -p 5050:5000 --name local-registry registry:2   # or your fleet registry
 docker tag logibridge-inference:latest localhost:5050/logibridge-inference:latest
 docker push localhost:5050/logibridge-inference:latest
-cd deployment && ansible-playbook -i inventory.ini logibridge_deploy.yml
+ansible-playbook -i deployment/inventory.ini deployment/logibridge_deploy.yml
 ```
 
 To demonstrate live drift injection against a *running* simulator without
