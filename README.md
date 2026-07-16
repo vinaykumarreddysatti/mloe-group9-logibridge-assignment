@@ -81,6 +81,8 @@ cd ../inference && MODEL_PATH=./model.tflite STATS_PATH=../data_pipeline/trainin
 cd ../monitoring && python3 drift_monitor.py --truck-id TRUCK001
 
 # 5. Docker + Ansible OTA
+cp training/models/model_pruned_int8.tflite inference/model.tflite
+./training/verify_model_sync.sh            # fails loudly on a stale copy -- see the script comment
 docker build -f inference/Dockerfile -t logibridge-inference:latest .
 docker run -d -p 5050:5000 --name local-registry registry:2   # or your fleet registry
 docker tag logibridge-inference:latest localhost:5050/logibridge-inference:latest

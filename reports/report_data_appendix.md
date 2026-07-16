@@ -116,6 +116,22 @@ accuracy -- not the case here.
   - Model-only: 85 x 4.62 KB = 392.7 KB (0.38 MB) -> approx **Rs 0.04**/update cycle
   - **~349,000x less data**, ~350,000x cheaper, per update cycle.
 
+**Benchmarked-artifact-matches-deployed-artifact check:** `training/prune_quantise.py`'s
+fine-tuning loop isn't seeded, so re-running it produces a same-size but
+different-bytes model each time (weights differ, architecture and file
+size don't). This was caught after M3's pruning schedule was corrected:
+`inference/model.tflite` had been copied from an earlier run of the
+script, not the one `optimisation/benchmark.py` last measured. Fixed by
+regenerating once as the canonical run and verifying SHA-256 across all
+four places the model exists -- `training/models/model_pruned_int8.tflite`,
+`inference/model.tflite`, the file baked into the built Docker image
+(`docker run --rm --entrypoint sha256sum ... /app/model.tflite`), and the
+file Ansible actually places on the target
+(`/tmp/logibridge_test/model.tflite` in local testing) -- all four hash
+to `22c365bb...`. `training/verify_model_sync.sh` checks the first two
+automatically and fails loudly on a future mismatch; run it before every
+`docker build`.
+
 ## Task E1 -- PSI drift monitoring
 
 Reference distribution (300 clean Normal-class windows, 4 bins):
