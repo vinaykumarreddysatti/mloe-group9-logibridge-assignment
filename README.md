@@ -36,9 +36,13 @@ brew install mosquitto                    # local MQTT broker
 ### Production-security broker (optional, for testing TLS + auth)
 
 `deployment/mosquitto_production.conf` is the config for a **real truck
-edge node**: it expects certs/passwords/ACL under `/opt/logibridge/`,
-which is where `deployment/logibridge_deploy.yml` puts them on an actual
-device. That path does not exist on a dev machine, so use
+edge node**: it expects certs/passwords/ACL under `/opt/logibridge/`.
+Nothing in this repo currently provisions that directory with those
+files -- `deployment/logibridge_deploy.yml` only copies `model.tflite`
+and `reference_dist.json` there (see the Ansible caveat below); a real
+deployment would need a separate provisioning step for the TLS
+cert/password/ACL files, which doesn't exist yet. `/opt/logibridge/`
+also doesn't exist at all on a dev machine. So use
 `deployment/mosquitto_production_local_test.conf` instead for local
 testing -- same TLS+auth+ACL posture, paths resolved relative to
 `deployment/` instead:
@@ -55,24 +59,26 @@ Every client (`simulator.py`, `inference_service.py`, `drift_monitor.py`)
 picks this up via `MQTT_USERNAME` / `MQTT_PASSWORD` / `MQTT_TLS_CA` /
 `MQTT_TLS_INSECURE` env vars (see `data_pipeline/mqtt_security.py`); with
 none of those set they behave exactly as before (plaintext, anonymous,
-port 1883). Each of the three has its **own** role and credential --
-export the shared TLS vars once, then set `MQTT_USERNAME`/`MQTT_PASSWORD`
-per process (run each in its own terminal, from the repo root):
+port 1883). Each of the three has its **own** role, credential, and
+terminal -- environment variables do not carry across terminals, so
+`export MQTT_TLS_CA=...` must be run in **each** one, not just the first
+(run each block below in its own terminal, from the repo root):
 
 ```bash
-export MQTT_TLS_CA="$(pwd)/deployment/certs/ca.crt" MQTT_TLS_INSECURE=true
-
 # terminal 1 -- simulator (writes sensors, reads control/anomaly)
+export MQTT_TLS_CA="$(pwd)/deployment/certs/ca.crt" MQTT_TLS_INSECURE=true
 MQTT_USERNAME=logibridge_sensors MQTT_PASSWORD='...' \
   python3 data_pipeline/simulator.py --broker localhost --anomaly none --truck-id TRUCK001
 
 # terminal 2 -- inference service (reads sensors, writes inference)
+export MQTT_TLS_CA="$(pwd)/deployment/certs/ca.crt" MQTT_TLS_INSECURE=true
 MQTT_USERNAME=logibridge_inference MQTT_PASSWORD='...' \
   MODEL_PATH=inference/model.tflite STATS_PATH=data_pipeline/training_stats.npy \
   MQTT_BROKER=localhost TRUCK_ID=TRUCK001 \
   python3 inference/inference_service.py
 
 # terminal 3 -- drift monitor (reads inference, writes control/anomaly)
+export MQTT_TLS_CA="$(pwd)/deployment/certs/ca.crt" MQTT_TLS_INSECURE=true
 MQTT_USERNAME=logibridge_ops MQTT_PASSWORD='...' \
   python3 monitoring/drift_monitor.py --broker localhost --truck-id TRUCK001
 ```
