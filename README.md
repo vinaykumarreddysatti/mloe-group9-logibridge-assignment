@@ -146,6 +146,108 @@ restarting it, publish to its control topic:
 mosquitto_pub -t logibridge/trucks/TRUCK001/control/anomaly -m combined
 ```
 
+## Deploying to a physical edge device (Raspberry Pi 5)
+
+Everything above runs the full stack (broker, inference, Ansible) on the
+dev machine -- `deployment/inventory.ini` targets `ansible_connection=local`.
+The hardware target selected for this project (see
+`hardware/hardware_justification.md`) is a **Raspberry Pi 5 (8GB) + AI
+HAT+** per truck. To move from local simulation to a real Pi:
+
+### 1. Flash and prep the Pi
+
+- Flash **Raspberry Pi OS (64-bit, arm64)** -- a 32-bit OS cannot run the
+  arm64 TensorFlow/TFLite wheels this project needs.
+- Enable SSH (`raspi-config`, or Raspberry Pi Imager's advanced options)
+  and note the Pi's IP/hostname.
+- `sudo apt update && sudo apt install -y docker.io python3-pip`
+- Add the pi user to the docker group so Ansible's `community.docker.*`
+  modules don't need `become: true` for every task:
+  `sudo usermod -aG docker $USER && newgrp docker`
+
+### 2. Build an arm64 image
+
+If building from an Apple Silicon (arm64) dev machine, a plain
+`docker build` already produces an arm64 image. From an x86_64 dev
+machine, cross-build instead:
+
+```bash
+docker buildx build --platform linux/arm64 \
+  -f inference/Dockerfile -t logibridge-inference:latest --push .
+```
+
+`tensorflow==2.16.1` (see Known environment notes, above) does ship arm64
+Linux wheels, so `inference/Dockerfile` builds and runs unmodified on the
+Pi -- no Dockerfile changes needed.
+
+### 3. Point Ansible at the real host, not localhost
+
+Replace the local-test line in `deployment/inventory.ini`:
+
+```ini
+[truck_edge_nodes]
+truck001 ansible_host=192.168.1.50 ansible_user=pi ansible_ssh_private_key_file=~/.ssh/id_ed25519
+```
+
+Removing `ansible_connection=local` makes Ansible connect over SSH.
+Confirm connectivity first:
+`ansible truck_edge_nodes -i deployment/inventory.ini -m ping`.
+
+### 4. Make the registry reachable from the Pi
+
+`localhost:5050` in `deployment/logibridge_deploy.yml`'s `image_name` only
+resolves on the dev machine. Either run the registry on a host reachable
+from the truck's network and update `image_name` to that address (e.g.
+`192.168.1.10:5050/logibridge-inference:latest`), or push to a real fleet
+registry (Docker Hub, ECR, etc.) instead. If the registry isn't behind
+TLS, the Pi's Docker daemon also needs `insecure-registries` configured
+in `/etc/docker/daemon.json`.
+
+### 5. Point the container at a reachable MQTT broker
+
+`MQTT_BROKER: host.docker.internal` in the playbook only resolves to the
+Docker host on the *same* machine. For a real truck, either run mosquitto
+directly on the Pi (`mosquitto -c deployment/mosquitto_production.conf`,
+provisioning `/opt/logibridge/certs` -- see the production-broker caveat
+in Setup, above) and point the container at the Pi's docker0 bridge IP
+(typically `172.17.0.1`) or hostname, or point at a central fleet broker.
+Update the `env:` block in `deployment/logibridge_deploy.yml` accordingly,
+and inject `MQTT_USERNAME`/`MQTT_PASSWORD`/`MQTT_TLS_CA` there for the
+production TLS+auth profile rather than plaintext (see the Ansible caveat
+in Setup, above -- the playbook doesn't do this yet).
+
+### 6. Run the playbook and verify
+
+```bash
+ansible-playbook -i deployment/inventory.ini deployment/logibridge_deploy.yml
+ssh pi@192.168.1.50 docker logs -f logibridge-inference
+```
+
+Confirm `[inference] connected, model=/app/model.tflite, int8=True` in the
+logs, and that `alert_log.jsonl` inside the container accumulates entries
+during a simulated connectivity gap (stop the broker briefly and watch
+alerts resync on reconnect -- this is the offline-durability path in
+`inference/inference_service.py`).
+
+### What doesn't change vs. local
+
+The 280 KB INT8 model, the OTA canary strategy
+(`deployment/ota_strategy.md`), and the PSI drift monitor all run exactly
+as described in "Running the pipeline end to end" above -- the only
+differences for a physical Pi are the inventory target, registry
+reachability, and broker address, all covered in steps 3-5.
+
+### Known gap
+
+This codebase runs the TFLite model on **CPU only** (`tf.lite.Interpreter`
+in `inference/inference_service.py`, no NPU delegate) -- the AI HAT+'s 13
+TOPS Hailo-8L NPU is not exercised by anything here. The roofline analysis
+in `hardware/hardware_justification.md` shows this 752-parameter model is
+nowhere near compute-bound at Pi CPU speeds, so CPU-only inference is
+sufficient for the pilot; using the NPU would mean converting the model
+via the Hailo Dataflow Compiler to a `.hef` file and swapping in the
+Hailo runtime, which is out of scope for this assignment.
+
 ## What's real vs. what's a draft
 
 Every script in this repo has been run and its output verified (dataset
