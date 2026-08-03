@@ -1,94 +1,124 @@
-"""LogiEdge preprocessing pipeline (Task C2).
-
-Sequence: moving-average filtering -> sliding-window feature extraction
-(30s window, 10s step, 6-value feature vector) -> z-score normalisation
-using frozen training_stats.npy computed once from clean Normal-class
-data and never recomputed at runtime.
-"""
+import os
+import argparse
+import random
+from collections import deque
 import numpy as np
-from scipy.stats import kurtosis
+import scipy.stats as stats
 
-MOVING_AVG_WINDOW = 5
-FEATURE_WINDOW_S = 30.0
-FEATURE_STEP_S = 10.0
+class PreprocessingPipeline:
+    def __init__(self, stats_path="training_stats.npy"):
+        # Task C2: 5-sample moving average filter buffers
+        self.temp_filter_buf = deque(maxlen=5)
+        self.vib_filter_buf = deque(maxlen=5)
 
-FEATURE_NAMES = [
-    "temp_mean", "temp_std", "temp_rate_of_change",
-    "vib_rms", "vib_peak", "vib_kurtosis",
-]
+        # Task C2: 30-second sliding window buffers (30 samples @ 1 Hz)
+        self.temp_window = deque(maxlen=30)
+        self.vib_window = deque(maxlen=30)
+        
+        self.stats_path = stats_path
+        self.mean_stats = None
+        self.std_stats = None
+
+    def filter_moving_average(self, raw_value, buffer):
+        """5-sample moving average filter."""
+        buffer.append(raw_value)
+        return float(np.mean(buffer))
+
+    def add_sample(self, temp_raw, vib_raw):
+        filtered_temp = self.filter_moving_average(temp_raw, self.temp_filter_buf)
+        filtered_vib = self.filter_moving_average(vib_raw, self.vib_filter_buf)
+
+        self.temp_window.append(filtered_temp)
+        self.vib_window.append(filtered_vib)
+
+    def extract_features(self):
+        """
+        Extracts 6-value feature vector per 30-second window:
+        [temp_mean, temp_std, temp_roc, vib_rms, vib_peak, vib_kurtosis]
+        """
+        if len(self.temp_window) < 30 or len(self.vib_window) < 30:
+            return None
+
+        temp_arr = np.array(self.temp_window)
+        vib_arr = np.array(self.vib_window)
+
+        temp_mean = np.mean(temp_arr)
+        temp_std = np.std(temp_arr)
+        temp_roc = (temp_arr[-1] - temp_arr[0]) / 0.5  # °C/min over 30 sec
+
+        vib_rms = np.sqrt(np.mean(vib_arr**2))
+        vib_peak = np.max(np.abs(vib_arr))
+        vib_kurtosis = stats.kurtosis(vib_arr, fisher=True)
+
+        return np.array([temp_mean, temp_std, temp_roc, vib_rms, vib_peak, vib_kurtosis], dtype=np.float32)
+
+    def generate_and_save_training_stats(self, duration_minutes=10):
+        """Generates 10 mins of clean Normal data and saves training_stats.npy."""
+        print(f"[Preprocessing] Generating {duration_minutes} mins of clean Normal baseline data...")
+        total_samples = duration_minutes * 60
+        features_list = []
+
+        self.temp_filter_buf.clear()
+        self.vib_filter_buf.clear()
+        self.temp_window.clear()
+        self.vib_window.clear()
+
+        for t in range(total_samples):
+            t_val = random.gauss(4.0, 0.3)
+            v_val = random.gauss(0.45, 0.05)
+            self.add_sample(t_val, v_val)
+
+            # Step = 10 seconds
+            if len(self.temp_window) == 30 and (t % 10 == 0):
+                feat = self.extract_features()
+                if feat is not None:
+                    features_list.append(feat)
+
+        features_matrix = np.array(features_list)
+        mean_vector = np.mean(features_matrix, axis=0)
+        std_vector = np.std(features_matrix, axis=0)
+
+        # Save into current directory (data_pipeline/training_stats.npy)
+        np.save(self.stats_path, {"mean": mean_vector, "std": std_vector})
+        print(f"[Preprocessing] Saved normalization statistics to '{self.stats_path}'.")
+
+    def load_stats(self):
+        """Loads training statistics at runtime — never recomputes from live data."""
+        data = np.load(self.stats_path, allow_pickle=True).item()
+        self.mean_stats = data["mean"]
+        self.std_stats = data["std"]
+        print("[Preprocessing] Successfully loaded runtime stats.")
+
+    def normalize(self, feature_vector, shift_sigma=0.0):
+        if self.mean_stats is None or self.std_stats is None:
+            raise ValueError("Stats not loaded! Call load_stats() first.")
+
+        target_mean = self.mean_stats + (shift_sigma * self.std_stats)
+        return (feature_vector - target_mean) / (self.std_stats + 1e-8)
 
 
-def moving_average(x, window=MOVING_AVG_WINDOW):
-    x = np.asarray(x, dtype=float)
-    if len(x) < window:
-        return x.copy()
-    kernel = np.ones(window) / window
-    smoothed = np.convolve(x, kernel, mode="valid")
-    pad = np.full(window - 1, smoothed[0])
-    return np.concatenate([pad, smoothed])
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Task C2 — Preprocessing Pipeline")
+    parser.add_argument("--gen-stats", action="store_true", help="Generate 10-minute training_stats.npy")
+    parser.add_argument("--run-experiment", action="store_true", help="Run mandatory 3-sigma shift experiment")
+    args = parser.parse_args()
 
+    pipeline = PreprocessingPipeline()
 
-def extract_features(temp_ts, temp_vals, vib_ts, vib_vals):
-    """Extract sliding-window features from filtered temperature and
-    vibration series.
+    if args.gen_stats:
+        pipeline.generate_and_save_training_stats(duration_minutes=10)
 
-    Returns (window_start_times, feature_matrix[N, 6]) with columns
-    matching FEATURE_NAMES.
-    """
-    temp_vals = moving_average(np.asarray(temp_vals, dtype=float))
-    vib_vals = moving_average(np.asarray(vib_vals, dtype=float))
-    temp_ts = np.asarray(temp_ts, dtype=float)
-    vib_ts = np.asarray(vib_ts, dtype=float)
+    if args.run_experiment:
+        if not os.path.exists("training_stats.npy"):
+            pipeline.generate_and_save_training_stats(duration_minutes=10)
+        
+        pipeline.load_stats()
 
-    if len(temp_ts) == 0:
-        return np.array([]), np.zeros((0, 6))
+        for _ in range(30):
+            pipeline.add_sample(random.gauss(4.0, 0.3), random.gauss(0.45, 0.05))
 
-    t0, t1 = temp_ts[0], temp_ts[-1]
-    # Integer window count rather than a float np.arange endpoint: Unix
-    # timestamps (~1.7e9) have float64 precision coarser than a naive
-    # epsilon fudge factor, which silently drops the last window.
-    duration = t1 - t0
-    n_windows = max(int(np.floor((duration - FEATURE_WINDOW_S) / FEATURE_STEP_S)) + 1, 1)
-    starts = t0 + np.arange(n_windows) * FEATURE_STEP_S
-
-    rows, valid_starts = [], []
-    for ws in starts:
-        we = ws + FEATURE_WINDOW_S
-        tmask = (temp_ts >= ws) & (temp_ts < we)
-        vmask = (vib_ts >= ws) & (vib_ts < we)
-        if tmask.sum() < 2 or vmask.sum() < 1:
-            continue
-        t_win = temp_vals[tmask]
-        t_ts_win = temp_ts[tmask]
-        v_win = vib_vals[vmask]
-
-        temp_mean = t_win.mean()
-        temp_std = t_win.std()
-        dt_min = (t_ts_win[-1] - t_ts_win[0]) / 60.0
-        temp_rate = (t_win[-1] - t_win[0]) / dt_min if dt_min > 0 else 0.0
-        vib_rms = np.sqrt(np.mean(v_win ** 2))
-        vib_peak = np.max(np.abs(v_win))
-        vib_kurt = kurtosis(v_win, fisher=True, bias=False) if len(v_win) > 3 else 0.0
-        vib_kurt = 0.0 if np.isnan(vib_kurt) else vib_kurt
-
-        rows.append([temp_mean, temp_std, temp_rate, vib_rms, vib_peak, vib_kurt])
-        valid_starts.append(ws)
-
-    return np.array(valid_starts), np.array(rows)
-
-
-def compute_and_save_stats(feature_matrix, path="training_stats.npy"):
-    mean = feature_matrix.mean(axis=0)
-    std = feature_matrix.std(axis=0)
-    std[std == 0] = 1e-6
-    np.save(path, np.stack([mean, std]))
-    return mean, std
-
-
-def load_stats(path="training_stats.npy"):
-    stats = np.load(path)
-    return stats[0], stats[1]
-
-
-def normalise(feature_matrix, mean, std):
-    return (feature_matrix - mean) / std
+        raw_feat = pipeline.extract_features()
+        print("\n--- Mandatory Experiment Results ---")
+        print("Raw Vector:", raw_feat)
+        print("Normalized (Correct Stats):", pipeline.normalize(raw_feat, shift_sigma=0.0))
+        print("Normalized (3-Sigma Shifted Stats):", pipeline.normalize(raw_feat, shift_sigma=3.0))
